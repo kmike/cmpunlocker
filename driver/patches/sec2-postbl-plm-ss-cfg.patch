@@ -66,7 +66,7 @@ diff -Naur a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/
  
      {
          // If the new FB layout requires a scrubber ucode to scrub additional space, prepare it now
-@@ -4821,6 +4857,143 @@
+@@ -4821,6 +4857,158 @@
      // Setup arguments for bootstrapping GSP
      NV_CHECK_OK_OR_RETURN(LEVEL_ERROR, kgspPrepareForBootstrap_HAL(pGpu, pKernelGsp, KGSP_BOOT_MODE_NORMAL));
  
@@ -75,12 +75,14 @@ diff -Naur a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/
 +        NvU32 devId = pGpu->idInfo.PCIDeviceID >> 16;
 +        NvU32 plmIdx, attempt;
 +        NV_STATUS plmStatus;
++        NvU32 forceP2P = 0;
 +
 +        static const struct { NvU32 addr; NvU32 value; const char *name; } plmTable[] = {
 +            { 0x001fa7ccU, 0xfffff0ffU, "WPR_CFG" },
 +            { 0x009a0148U, 0xffffffffU, "FBPA" },
 +            { 0x001fa7c4U, 0xffffffffU, "WPR" },
 +            { 0x00823804U, 0xffffffffU, "FEAT" },
++            { 0x0012277cU, 0xffffffffU, "TRAP31_PLM" },
 +            { 0x00088ff4U, 0xffffffffU, "XVE" },
 +            { 0x00088ab4U, 0xffffffffU, "XVE_B" },
 +            { 0x00088ff8U, 0xffffffffU, "XVE_C" },
@@ -97,9 +99,22 @@ diff -Naur a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/
 +                  "SEC2_DEBUG: saved WPR2 lo=0x%08x hi=0x%08x\n",
 +                  wpr2Lo, wpr2Hi);
 +
-+        for (plmIdx = 0; plmIdx < 12; plmIdx++)
++        //
++        // TRAP31_PLM lets the P2P mailbox setup arm PRI decode trap 31
++        // (p2p-unlock.patch). It is opened only when P2P is forced on with
++        // the ForceP2P regkey, so a default install keeps it closed.
++        //
++        if (osReadRegistryDword(pGpu, NV_REG_STR_CL_FORCE_P2P, &forceP2P) != NV_OK)
++            forceP2P = 0;
++
++        for (plmIdx = 0; plmIdx < NV_ARRAY_ELEMENTS(plmTable); plmIdx++)
 +        {
 +            NvBool opened = NV_FALSE;
++
++            if ((plmTable[plmIdx].addr == 0x0012277cU) &&
++                !FLD_TEST_DRF(_REG_STR, _CL_FORCE_P2P, _READ, _ENABLE, forceP2P) &&
++                !FLD_TEST_DRF(_REG_STR, _CL_FORCE_P2P, _WRITE, _ENABLE, forceP2P))
++                continue;
 +            for (attempt = 0; attempt < 2 && !opened; attempt++)
 +            {
 +                GPU_REG_WR32(pGpu, 0x001fa824U, wpr2Lo);

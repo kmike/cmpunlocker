@@ -13,6 +13,7 @@ CONFIGURE_IOMMU=1
 CONFIGURE_GEN2_SERVICE=1
 CONFIGURE_PASSTHROUGH=0
 ENABLE_ECC=0
+CONFIGURE_P2P=0
 for arg in "$@"; do
     case "${arg}" in
         --profile=8gb|--profile=8GB) PROFILE_OVERRIDE="8gb" ;;
@@ -21,10 +22,11 @@ for arg in "$@"; do
         --no-gen2-service) CONFIGURE_GEN2_SERVICE=0 ;;
         --passthrough) CONFIGURE_PASSTHROUGH=1 ;;
         --ecc) ENABLE_ECC=1 ;;
+        --p2p) CONFIGURE_P2P=1 ;;
         -h|--help)
             cat <<'EOF'
 Usage: sudo ./install.sh [--profile=8gb|10gb] [--no-iommu] [--no-gen2-service]
-                        [--passthrough] [--ecc]
+                        [--passthrough] [--ecc] [--p2p]
 
   --profile=8gb   Force 8GB metadata label (geometry is still chosen per PCI ID)
   --profile=10gb  Force 10GB metadata label (geometry is still chosen per PCI ID)
@@ -40,6 +42,12 @@ Usage: sudo ./install.sh [--profile=8gb|10gb] [--no-iommu] [--no-gen2-service]
   --ecc           Build the upstream ECC patches (DRAM + SRAM). Off by default:
                   upstream's status reporting is hard-coded for these cards,
                   so nvidia-smi is not evidence that ECC is working
+  --p2p           Build the PCIe P2P (mailbox) patch and add ForceP2P=0x11
+                  (with trap-31 PLM open) to the driver registry keys. Off by
+                  default. ForceP2P is global: every NVIDIA GPU in the host is
+                  affected. Verify with tools/p2p-content-check.py before
+                  relying on it: topo OK is not proof. An existing --p2p
+                  setting is retained when reinstalling without the flag.
 
 By default the installer appends intel_iommu=on / amd_iommu=on plus iommu=pt to
 the kernel command line so the IOMMU runs in passthrough mode. This takes effect
@@ -237,8 +245,9 @@ CMPUNLOCKER_DRIVER_VERSION="${detected}" \
 CMPUNLOCKER_CARD_PROFILE="${CARD_PROFILE}" \
 CMPUNLOCKER_GPU_INVENTORY="${CMPUNLOCKER_GPU_INVENTORY}" \
 CMPUNLOCKER_ECC="${ENABLE_ECC}" \
+CMPUNLOCKER_ENABLE_P2P="${CONFIGURE_P2P}" \
     "${SCRIPT_DIR}/driver/build.sh"
-ok "Patched modules installed (profile ${CARD_PROFILE}, ECC patches $([[ "${ENABLE_ECC}" == 1 ]] && echo on || echo off))"
+ok "Patched modules installed (profile ${CARD_PROFILE}, ECC patches $([[ "${ENABLE_ECC}" == 1 ]] && echo on || echo off), P2P $([[ "${CONFIGURE_P2P}" == 1 ]] && echo on || echo off))"
 
 step "Setting up VM passthrough"
 PASSTHROUGH_STATUS="off (--passthrough not given)"
@@ -253,10 +262,9 @@ if (( CONFIGURE_PASSTHROUGH == 1 )); then
 fi
 
 info "Configuring PCIe Gen2"
-cat > /etc/modprobe.d/cmp-pcie-gen2.conf <<'EOF'
-options nvidia NVreg_RegistryDwords="RmForceEnableGen2=1;RMPcieLinkSpeed=0x1;RmGspBootRetryAttempts=1"
-EOF
-ok "Wrote /etc/modprobe.d/cmp-pcie-gen2.conf"
+source "${SCRIPT_DIR}/common/pcie-config.sh"
+write_pcie_config /etc/modprobe.d/cmp-pcie-gen2.conf "${CONFIGURE_P2P}"
+ok "Wrote /etc/modprobe.d/cmp-pcie-gen2.conf: $(cat /etc/modprobe.d/cmp-pcie-gen2.conf)"
 
 for legacy_unit in cmpretrain.service cmp-gen2-retrain.service; do
     systemctl disable --now "${legacy_unit}" 2>/dev/null || true
@@ -414,6 +422,7 @@ banner
 echo "cmpunlocker install finished!"
 echo "Profile: ${CARD_PROFILE}  |  ${#GPU_BDFS[@]} GPU(s): ${COUNT_8GB}× 8gb, ${COUNT_10GB}× 10gb"
 echo "Passthrough: ${PASSTHROUGH_STATUS}"
+echo "P2P: $([[ "${CONFIGURE_P2P}" == 1 ]] && echo on || echo off)  |  ECC: $([[ "${ENABLE_ECC}" == 1 ]] && echo on || echo off)"
 if [[ -n "${IOMMU_PARAMS}" && "${IOMMU_STATUS}" != "skipped" ]]; then
     echo "IOMMU:   ${IOMMU_PARAMS} (${IOMMU_STATUS})"
 else

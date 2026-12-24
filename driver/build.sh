@@ -60,17 +60,38 @@ PATCH_ORDER=(
     ecc-enable.patch
     ecc-fbpa-static.patch
     ecc-reporting.patch
+    p2p-unlock.patch
 )
-# ECC (DRAM + SRAM) is opt-in in this fork: CMPUNLOCKER_ECC=1 keeps the ecc-* patches.
-# Off, they leave PATCH_ORDER and the constants checker stops expecting their unlocks.
+# ECC (DRAM + SRAM) and P2P (mailbox) are opt-in in this fork:
+#   CMPUNLOCKER_ECC=1       keeps the ecc-* patches
+#   CMPUNLOCKER_ENABLE_P2P=1 keeps p2p-unlock.patch (and the installer then
+#                           writes ForceP2P=0x11, which is what opens the
+#                           trap-31 PLM in sec2-postbl-plm-ss-cfg.patch)
+# A dropped patch leaves PATCH_ORDER and the constants checker stops expecting
+# its unlocks (CMPUNLOCKER_SKIP_UNLOCKS).
+_SKIP_PATCHES=()
+_SKIP_UNLOCKS=()
 if [[ "${CMPUNLOCKER_ECC:-0}" != "1" ]]; then
+    _SKIP_PATCHES+=(ecc-enable.patch ecc-fbpa-static.patch ecc-reporting.patch)
+    _SKIP_UNLOCKS+=(ecc ecc-fbpa-static ecc-reporting)
+fi
+if [[ "${CMPUNLOCKER_ENABLE_P2P:-0}" != "1" ]]; then
+    _SKIP_PATCHES+=(p2p-unlock.patch)
+    _SKIP_UNLOCKS+=(p2p)
+fi
+if [[ ${#_SKIP_PATCHES[@]} -gt 0 ]]; then
     _kept=()
     for name in "${PATCH_ORDER[@]}"; do
-        [[ "${name}" == ecc-*.patch ]] && continue
-        _kept+=("${name}")
+        _skip=0
+        for s in "${_SKIP_PATCHES[@]}"; do
+            [[ "${name}" == "${s}" ]] && _skip=1
+        done
+        (( _skip )) || _kept+=("${name}")
     done
     PATCH_ORDER=("${_kept[@]}")
-    export CMPUNLOCKER_SKIP_UNLOCKS="ecc,ecc-fbpa-static,ecc-reporting"
+    _ifs="${IFS}"; IFS=,
+    export CMPUNLOCKER_SKIP_UNLOCKS="${_SKIP_UNLOCKS[*]}"
+    IFS="${_ifs}"
 fi
 PATCH_FILES=()
 for name in "${PATCH_ORDER[@]}"; do

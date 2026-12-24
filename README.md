@@ -75,6 +75,10 @@ Differences from upstream, carried here after upstream closed the PRs:
   the stock retry re-enters the unlock pass once the payload buffer has been
   replaced by the stock signature, and the payload writer overruns it; one
   attempt removes that path.
+- **P2P (mailbox) is opt-in** (`--p2p`): carries Morrowmake's
+  `p2p-unlock.patch` and writes `ForceP2P=0x11`, which also opens the trap-31
+  PLM in the sec2 patch. `ForceP2P` is global (every NVIDIA GPU in the host).
+  `nvidia-smi topo -p2p` is not proof; run `tools/p2p-content-check.py`.
 
 ---
 
