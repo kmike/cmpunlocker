@@ -11,15 +11,20 @@ LOG_FILE="${LOG_DIR}/install_$(date +%Y%m%d_%H%M%S).log"
 PROFILE_OVERRIDE=""
 CONFIGURE_IOMMU=1
 CONFIGURE_GEN2_SERVICE=1
+CONFIGURE_PASSTHROUGH=0
+ENABLE_ECC=0
 for arg in "$@"; do
     case "${arg}" in
         --profile=8gb|--profile=8GB) PROFILE_OVERRIDE="8gb" ;;
         --profile=10gb|--profile=10GB) PROFILE_OVERRIDE="10gb" ;;
         --no-iommu) CONFIGURE_IOMMU=0 ;;
         --no-gen2-service) CONFIGURE_GEN2_SERVICE=0 ;;
+        --passthrough) CONFIGURE_PASSTHROUGH=1 ;;
+        --ecc) ENABLE_ECC=1 ;;
         -h|--help)
             cat <<'EOF'
 Usage: sudo ./install.sh [--profile=8gb|10gb] [--no-iommu] [--no-gen2-service]
+                        [--passthrough] [--ecc]
 
   --profile=8gb   Force 8GB metadata label (geometry is still chosen per PCI ID)
   --profile=10gb  Force 10GB metadata label (geometry is still chosen per PCI ID)
@@ -27,6 +32,14 @@ Usage: sudo ./install.sh [--profile=8gb|10gb] [--no-iommu] [--no-gen2-service]
   --no-gen2-service
                   Do not install the advertisement-triggered PCIe Gen2
                   retrain (initramfs hooks + userspace watcher)
+  --passthrough   Also set the cards up for VM passthrough (off by default:
+                  it adds a kernel module, clears the cards' reset methods
+                  every boot and switches persistence mode off). With it the
+                  unlock survives being handed to vfio-pci, so a VM sees an
+                  unlocked card with only a stock NVIDIA driver in it
+  --ecc           Build the upstream ECC patches (DRAM + SRAM). Off by default:
+                  upstream's status reporting is hard-coded for these cards,
+                  so nvidia-smi is not evidence that ECC is working
 
 By default the installer appends intel_iommu=on / amd_iommu=on plus iommu=pt to
 the kernel command line so the IOMMU runs in passthrough mode. This takes effect
@@ -53,7 +66,7 @@ exec > >(tee -a "${LOG_FILE}") 2>&1
 source "${SCRIPT_DIR}/common/lib.sh"
 
 banner
-step_init 6
+step_init 7
 
 step "Verifying root privileges"
 [[ "${EUID}" -eq 0 ]] || die "Run as root: sudo ./install.sh"
@@ -163,7 +176,8 @@ for i in "${!GPU_BDFS[@]}"; do
     GPU_INVENTORY_LINES+=("${GPU_BDFS[$i]} ${GPU_DEVIDS[$i]} ${GPU_PROFILES[$i]} ${GPU_EXPECTED[$i]}")
 done
 export CMPUNLOCKER_CARD_PROFILE="${CARD_PROFILE}"
-export CMPUNLOCKER_GPU_INVENTORY="$(printf '%s\n' "${GPU_INVENTORY_LINES[@]}")"
+CMPUNLOCKER_GPU_INVENTORY="$(printf '%s\n' "${GPU_INVENTORY_LINES[@]}")"
+export CMPUNLOCKER_GPU_INVENTORY
 
 step "Verifying nvidia-open (${SUPPORTED_VERSIONS_CSV})"
 [[ ${#SUPPORTED_VERSIONS[@]} -gt 0 ]] || die "No supported versions listed in driver/VERSION"
@@ -222,12 +236,25 @@ chmod +x "${SCRIPT_DIR}/driver/build.sh"
 CMPUNLOCKER_DRIVER_VERSION="${detected}" \
 CMPUNLOCKER_CARD_PROFILE="${CARD_PROFILE}" \
 CMPUNLOCKER_GPU_INVENTORY="${CMPUNLOCKER_GPU_INVENTORY}" \
+CMPUNLOCKER_ECC="${ENABLE_ECC}" \
     "${SCRIPT_DIR}/driver/build.sh"
-ok "Patched modules installed (profile ${CARD_PROFILE})"
+ok "Patched modules installed (profile ${CARD_PROFILE}, ECC patches $([[ "${ENABLE_ECC}" == 1 ]] && echo on || echo off))"
+
+step "Setting up VM passthrough"
+PASSTHROUGH_STATUS="off (--passthrough not given)"
+if (( CONFIGURE_PASSTHROUGH == 1 )); then
+    chmod +x "${SCRIPT_DIR}/tools/passthrough-setup.sh"
+    if CMPUNLOCKER_KVER="$(uname -r)" "${SCRIPT_DIR}/tools/passthrough-setup.sh"; then
+        PASSTHROUGH_STATUS="armed"
+    else
+        PASSTHROUGH_STATUS="failed"
+        warn "passthrough setup failed; the unlock still works on this host"
+    fi
+fi
 
 info "Configuring PCIe Gen2"
 cat > /etc/modprobe.d/cmp-pcie-gen2.conf <<'EOF'
-options nvidia NVreg_RegistryDwords="RmForceEnableGen2=1;RMPcieLinkSpeed=0x1"
+options nvidia NVreg_RegistryDwords="RmForceEnableGen2=1;RMPcieLinkSpeed=0x1;RmGspBootRetryAttempts=1"
 EOF
 ok "Wrote /etc/modprobe.d/cmp-pcie-gen2.conf"
 
@@ -386,6 +413,7 @@ step "Done"
 banner
 echo "cmpunlocker install finished!"
 echo "Profile: ${CARD_PROFILE}  |  ${#GPU_BDFS[@]} GPU(s): ${COUNT_8GB}× 8gb, ${COUNT_10GB}× 10gb"
+echo "Passthrough: ${PASSTHROUGH_STATUS}"
 if [[ -n "${IOMMU_PARAMS}" && "${IOMMU_STATUS}" != "skipped" ]]; then
     echo "IOMMU:   ${IOMMU_PARAMS} (${IOMMU_STATUS})"
 else

@@ -20,5 +20,6 @@ depends() { return 0; }
 
 install() {
     inst_simple /usr/local/sbin/cmp-gen2-watch /usr/bin/cmp-gen2-watch
+    # shellcheck disable=SC2154  # $moddir is set by dracut when it calls install()
     inst_hook pre-udev 99 "$moddir/run.sh"
 }
