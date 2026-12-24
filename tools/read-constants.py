@@ -67,10 +67,13 @@ def main():
     if unknown:
         sys.exit("error: CMPUNLOCKER_SKIP_UNLOCKS names unknown unlocks: %s"
                  % ", ".join(unknown))
+    skipped_patches = {unlocks[s].get("patch") for s in skip}
     for s in skip:
         del unlocks[s]
 
-    order = read_patch_order(build_sh)
+    # PATCH_ORDER in build.sh is the full set; patches whose unlock is skipped
+    # are dropped from the build at run time, so leave them out of the compare.
+    order = [n for n in read_patch_order(build_sh) if n not in skipped_patches]
     declared = {u["patch"] for u in unlocks.values() if u.get("patch")}
 
     problems = []
